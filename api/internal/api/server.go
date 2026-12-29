@@ -1,0 +1,274 @@
+// Package api is the HTTP API the browser talks to. It owns identity, limits
+// and logging, and forwards search and ingestion to the Python AI service.
+package api
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"enterprise-rag/api/internal/ai"
+	"enterprise-rag/api/internal/config"
+	"enterprise-rag/api/internal/reqid"
+)
+
+const (
+	// userHeader selects a test user. It stands in for a session until real
+	// sign-in exists, and must not be trusted in a real deployment.
+	userHeader       = "X-User-Id"
+	maxQuestionRunes = 2000
+)
+
+type Server struct {
+	cfg     config.Config
+	ai      ai.Client
+	log     *slog.Logger
+	users   map[string]User
+	queries *QueryLog
+	limiter *Limiter
+}
+
+func New(cfg config.Config, client ai.Client, log *slog.Logger) *Server {
+	users := make(map[string]User, len(testUsers))
+	for _, u := range testUsers {
+		users[u.ID] = u
+	}
+	return &Server{
+		cfg:     cfg,
+		ai:      client,
+		log:     log,
+		users:   users,
+		queries: NewQueryLog(1000),
+		limiter: NewLimiter(cfg.SearchPerMinute),
+	}
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/health", s.health)
+	mux.HandleFunc("GET /api/users", s.listUsers)
+	mux.HandleFunc("POST /api/search", s.search)
+	mux.HandleFunc("GET /api/documents/{id}", s.document)
+	mux.HandleFunc("GET /api/ingestion/sources", s.sources)
+	mux.HandleFunc("POST /api/ingestion/jobs", s.startIngestion)
+	mux.HandleFunc("GET /api/ingestion/jobs/{id}", s.ingestionJob)
+	mux.HandleFunc("GET /api/eval/results", s.evalResults)
+	return s.requestID(s.logging(s.recoverer(mux)))
+}
+
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	aiStatus := "down"
+	if s.ai.Healthy(ctx) {
+		aiStatus = "up"
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "ai_service": aiStatus})
+}
+
+func (s *Server) listUsers(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, testUsers)
+}
+
+func (s *Server) search(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.requireUser(w, r)
+	if !ok {
+		return
+	}
+	if !s.limiter.Allow(user.ID) {
+		w.Header().Set("Retry-After", "60")
+		writeError(w, http.StatusTooManyRequests, "Too many searches. Try again in a minute.")
+		return
+	}
+	var body struct {
+		Question string `json:"question"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	question := strings.TrimSpace(body.Question)
+	if question == "" {
+		writeError(w, http.StatusBadRequest, "Enter a question.")
+		return
+	}
+	if utf8.RuneCountInString(question) > maxQuestionRunes {
+		writeError(w, http.StatusBadRequest, "The question is too long.")
+		return
+	}
+
+	start := time.Now()
+	entry := QueryEntry{
+		RequestID: reqid.From(r.Context()),
+		UserID:    user.ID,
+		Question:  question,
+		At:        start,
+	}
+	resp, err := s.ai.Search(r.Context(), ai.SearchRequest{
+		Question:  question,
+		UserID:    user.ID,
+		Groups:    user.Groups,
+		RequestID: entry.RequestID,
+	})
+	entry.DurationMS = time.Since(start).Milliseconds()
+	if err != nil {
+		entry.Error = err.Error()
+		s.queries.Add(entry)
+		s.aiError(w, r, err)
+		return
+	}
+	entry.Refused = resp.Refused
+	entry.Citations = len(resp.Citations)
+	s.queries.Add(entry)
+
+	// The UI expects arrays and objects, never null.
+	if resp.Citations == nil {
+		resp.Citations = []ai.Citation{}
+	}
+	if resp.TimingsMS == nil {
+		resp.TimingsMS = map[string]float64{}
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) document(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.requireUser(w, r)
+	if !ok {
+		return
+	}
+	doc, err := s.ai.Document(r.Context(), ai.DocumentRequest{
+		DocID:  r.PathValue("id"),
+		UserID: user.ID,
+		Groups: user.Groups,
+	})
+	if err != nil {
+		s.aiError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, doc)
+}
+
+type sourceCount struct {
+	SourceType string `json:"source_type"`
+	Documents  int    `json:"documents"`
+}
+
+func (s *Server) sources(w http.ResponseWriter, r *http.Request) {
+	list, ok := s.loadSources(w, r)
+	if ok {
+		writeJSON(w, http.StatusOK, list)
+	}
+}
+
+// loadSources reads the per-source document counts written by the subset
+// builder, largest first.
+func (s *Server) loadSources(w http.ResponseWriter, r *http.Request) ([]sourceCount, bool) {
+	raw, err := os.ReadFile(filepath.Join(s.cfg.DataDir, "subset", "manifest.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		writeError(w, http.StatusServiceUnavailable, "The dataset subset has not been built yet.")
+		return nil, false
+	}
+	var manifest struct {
+		Documents struct {
+			BySource map[string]int `json:"by_source"`
+		} `json:"documents"`
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &manifest)
+	}
+	if err != nil {
+		s.log.Error("read manifest", "request_id", reqid.From(r.Context()), "error", err)
+		writeError(w, http.StatusInternalServerError, "The dataset subset could not be read.")
+		return nil, false
+	}
+	list := make([]sourceCount, 0, len(manifest.Documents.BySource))
+	for source, n := range manifest.Documents.BySource {
+		list = append(list, sourceCount{SourceType: source, Documents: n})
+	}
+	slices.SortFunc(list, func(a, b sourceCount) int {
+		return cmp.Or(cmp.Compare(b.Documents, a.Documents), cmp.Compare(a.SourceType, b.SourceType))
+	})
+	return list, true
+}
+
+func (s *Server) startIngestion(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		SourceTypes []string `json:"source_types"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if len(body.SourceTypes) == 0 {
+		writeError(w, http.StatusBadRequest, "Select at least one source.")
+		return
+	}
+	known, ok := s.loadSources(w, r)
+	if !ok {
+		return
+	}
+	requested := slices.Compact(slices.Sorted(slices.Values(body.SourceTypes)))
+	for _, source := range requested {
+		if !slices.ContainsFunc(known, func(k sourceCount) bool { return k.SourceType == source }) {
+			writeError(w, http.StatusBadRequest, "Unknown source: "+source)
+			return
+		}
+	}
+	job, err := s.ai.StartIngestion(r.Context(), requested)
+	if err != nil {
+		s.aiError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, normalise(job))
+}
+
+func (s *Server) ingestionJob(w http.ResponseWriter, r *http.Request) {
+	job, err := s.ai.IngestionJob(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.aiError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, normalise(job))
+}
+
+func normalise(job *ai.IngestionJob) *ai.IngestionJob {
+	if job.SourceTypes == nil {
+		job.SourceTypes = []string{}
+	}
+	return job
+}
+
+func (s *Server) evalResults(w http.ResponseWriter, _ *http.Request) {
+	// No evaluation runs exist yet; the harness will write rows here.
+	writeJSON(w, http.StatusOK, []EvalRow{})
+}
+
+func (s *Server) requireUser(w http.ResponseWriter, r *http.Request) (User, bool) {
+	user, ok := s.users[r.Header.Get(userHeader)]
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "Unknown user.")
+	}
+	return user, ok
+}
+
+// aiError maps a Python-service failure to a response, without passing its
+// internals to the browser.
+func (s *Server) aiError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, ai.ErrNotFound):
+		writeError(w, http.StatusNotFound, "Not found.")
+	case errors.Is(err, ai.ErrUnavailable):
+		s.log.Warn("ai service unavailable", "request_id", reqid.From(r.Context()), "error", err)
+		writeError(w, http.StatusServiceUnavailable, "The search service is not available.")
+	default:
+		s.log.Error("ai service error", "request_id", reqid.From(r.Context()), "error", err)
+		writeError(w, http.StatusBadGateway, "The search service returned an error.")
+	}
+}

@@ -1,0 +1,193 @@
+// Package ai is the client for the internal Python AI service.
+//
+// The Python service implements these endpoints and accepts calls only from
+// this API, authenticated with a bearer token:
+//
+//	GET  /internal/health
+//	POST /internal/search              SearchRequest   -> SearchResponse
+//	POST /internal/documents/lookup    DocumentRequest -> DocumentDetail (404 if missing or not readable)
+//	POST /internal/ingestion/jobs      IngestionRequest -> IngestionJob
+//	GET  /internal/ingestion/jobs/{id}                  -> IngestionJob
+package ai
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"enterprise-rag/api/internal/reqid"
+)
+
+var (
+	// ErrUnavailable means the service could not be reached or failed.
+	ErrUnavailable = errors.New("ai service unavailable")
+	// ErrNotFound means the item does not exist or the user may not read it.
+	ErrNotFound = errors.New("not found")
+)
+
+type Citation struct {
+	Marker     int    `json:"marker"`
+	ChunkID    string `json:"chunk_id"`
+	DocID      string `json:"doc_id"`
+	Title      string `json:"title"`
+	SourceType string `json:"source_type"`
+	Snippet    string `json:"snippet"`
+}
+
+// SearchRequest carries the identity this API verified. The Python service
+// trusts user_id and groups only because they come from here.
+type SearchRequest struct {
+	Question  string   `json:"question"`
+	UserID    string   `json:"user_id"`
+	Groups    []string `json:"groups"`
+	RequestID string   `json:"request_id"`
+}
+
+type SearchResponse struct {
+	Answer    string             `json:"answer"`
+	Refused   bool               `json:"refused"`
+	Citations []Citation         `json:"citations"`
+	TimingsMS map[string]float64 `json:"timings_ms"`
+}
+
+type DocumentRequest struct {
+	DocID  string   `json:"doc_id"`
+	UserID string   `json:"user_id"`
+	Groups []string `json:"groups"`
+}
+
+type DocumentDetail struct {
+	DocID      string `json:"doc_id"`
+	Title      string `json:"title"`
+	SourceType string `json:"source_type"`
+	Content    string `json:"content"`
+}
+
+type IngestionRequest struct {
+	SourceTypes []string `json:"source_types"`
+}
+
+type IngestionJob struct {
+	ID          string   `json:"id"`
+	Status      string   `json:"status"`
+	SourceTypes []string `json:"source_types"`
+	Total       int      `json:"total"`
+	Processed   int      `json:"processed"`
+	Chunks      int      `json:"chunks"`
+	Failed      int      `json:"failed"`
+	Error       string   `json:"error,omitempty"`
+}
+
+type Client interface {
+	Search(ctx context.Context, req SearchRequest) (*SearchResponse, error)
+	Document(ctx context.Context, req DocumentRequest) (*DocumentDetail, error)
+	StartIngestion(ctx context.Context, sourceTypes []string) (*IngestionJob, error)
+	IngestionJob(ctx context.Context, id string) (*IngestionJob, error)
+	Healthy(ctx context.Context) bool
+}
+
+type HTTPClient struct {
+	baseURL string
+	token   string
+	http    *http.Client
+}
+
+func NewHTTPClient(baseURL, token string) *HTTPClient {
+	return &HTTPClient{
+		baseURL: strings.TrimRight(baseURL, "/"),
+		token:   token,
+		// Generation can be slow; the limit is here so a stuck call ends.
+		http: &http.Client{Timeout: 90 * time.Second},
+	}
+}
+
+func (c *HTTPClient) Search(ctx context.Context, req SearchRequest) (*SearchResponse, error) {
+	var out SearchResponse
+	if err := c.do(ctx, http.MethodPost, "/internal/search", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *HTTPClient) Document(ctx context.Context, req DocumentRequest) (*DocumentDetail, error) {
+	var out DocumentDetail
+	if err := c.do(ctx, http.MethodPost, "/internal/documents/lookup", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *HTTPClient) StartIngestion(ctx context.Context, sourceTypes []string) (*IngestionJob, error) {
+	var out IngestionJob
+	req := IngestionRequest{SourceTypes: sourceTypes}
+	if err := c.do(ctx, http.MethodPost, "/internal/ingestion/jobs", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *HTTPClient) IngestionJob(ctx context.Context, id string) (*IngestionJob, error) {
+	var out IngestionJob
+	path := "/internal/ingestion/jobs/" + url.PathEscape(id)
+	if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *HTTPClient) Healthy(ctx context.Context) bool {
+	return c.do(ctx, http.MethodGet, "/internal/health", nil, nil) == nil
+}
+
+func (c *HTTPClient) do(ctx context.Context, method, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return fmt.Errorf("encode request: %w", err)
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
+	if err != nil {
+		return fmt.Errorf("build request: %w", err)
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	if id := reqid.From(ctx); id != "" {
+		req.Header.Set("X-Request-Id", id)
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		return ErrNotFound
+	case resp.StatusCode >= 500:
+		return fmt.Errorf("%w: status %d", ErrUnavailable, resp.StatusCode)
+	case resp.StatusCode >= 400:
+		return fmt.Errorf("ai service rejected the request: status %d", resp.StatusCode)
+	}
+	if out == nil {
+		return nil
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 10<<20)).Decode(out); err != nil {
+		return fmt.Errorf("decode response: %w", err)
+	}
+	return nil
+}

@@ -9,8 +9,9 @@ async function request<T>(path: string, init: RequestInit = {}, userId?: string)
 
   const res = await fetch(`/api${path}`, { ...init, headers });
   if (!res.ok) {
-    const detail = await res.text().catch(() => "");
-    throw new Error(detail || `Request failed (${res.status})`);
+    // The Go API answers errors as {"error": "message"}.
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(body?.error || `Request failed (${res.status})`);
   }
   return res.json() as Promise<T>;
 }

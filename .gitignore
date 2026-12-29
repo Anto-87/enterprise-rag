@@ -1,5 +1,7 @@
-# Secrets
+# Secrets and local settings
 .env
+.env.*
+!.env.example
 
 # Dataset, subset and indexes are rebuilt, never committed
 /data/
