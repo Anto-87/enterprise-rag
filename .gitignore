@@ -1,0 +1,16 @@
+# Secrets
+.env
+
+# Dataset, subset and indexes are rebuilt, never committed
+/data/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Frontend
+node_modules/
+dist/
