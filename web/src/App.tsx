@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, usingMock, type User } from "./api";
+import { api, mockAll, mockSearch, type User } from "./api";
 import EvaluationPage from "./pages/EvaluationPage";
 import IngestionPage from "./pages/IngestionPage";
 import SearchPage from "./pages/SearchPage";
@@ -32,9 +32,11 @@ export default function App() {
 
   return (
     <div className="min-h-screen">
-      {usingMock && (
+      {mockSearch && (
         <div className="bg-zinc-800 px-4 py-1.5 text-center text-sm text-zinc-100">
-          Demo mode: answers and progress are sample data, not from the search service.
+          {mockAll
+            ? "Demo mode: answers and progress are sample data, not from the search service."
+            : "Demo mode: answers are sample data. Ingestion is real."}
         </div>
       )}
 

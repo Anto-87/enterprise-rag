@@ -263,11 +263,49 @@ func TestIngestion(t *testing.T) {
 	wantStatus(t, h.do("GET", "/api/ingestion/jobs/nope", "", ""), http.StatusNotFound)
 }
 
-func TestEvalResultsIsAnEmptyArray(t *testing.T) {
+func TestEvalResultsIsAnEmptyArrayBeforeAnyRun(t *testing.T) {
 	rec := newHarness(t, true, 30).do("GET", "/api/eval/results", "", "")
 	wantStatus(t, rec, http.StatusOK)
 	if strings.TrimSpace(rec.Body.String()) != "[]" {
 		t.Errorf("body = %s, want []", rec.Body.String())
+	}
+}
+
+func TestEvalResultsReturnsHeldOutRows(t *testing.T) {
+	h := newHarness(t, true, 30)
+	dir := filepath.Join(h.server.cfg.DataDir, "eval")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "results.json"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write(`{"chunks":10,"rows":[
+		{"config":"Keyword","split":"dev","recall_at_5":0.9,"mrr":0.8,"p50_ms":4,"p95_ms":9,"chosen":false},
+		{"config":"Keyword","split":"heldout","recall_at_5":0.85,"precision_at_5":0.2,"mrr":0.84,"p50_ms":5.5,"p95_ms":11,"chosen":false,"unscored":9},
+		{"config":"Hybrid","split":"heldout","recall_at_5":0.87,"precision_at_5":0.21,"mrr":0.85,"p50_ms":70,"p95_ms":90,"chosen":true}]}`)
+	rec := h.do("GET", "/api/eval/results", "", "")
+	wantStatus(t, rec, http.StatusOK)
+	var rows []EvalRow
+	if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].Config != "Keyword" || rows[0].RecallAt5 != 0.85 || rows[0].P50MS != 5.5 {
+		t.Fatalf("rows = %+v", rows)
+	}
+	if rows[0].Factuality != nil || rows[0].Chosen || !rows[1].Chosen {
+		t.Errorf("rows = %+v", rows)
+	}
+
+	write(`{"rows": oops`)
+	rec = h.do("GET", "/api/eval/results", "", "")
+	wantStatus(t, rec, http.StatusInternalServerError)
+	if strings.Contains(rec.Body.String(), "oops") || strings.Contains(rec.Body.String(), "invalid") {
+		t.Errorf("error leaks internals: %s", rec.Body.String())
 	}
 }
 

@@ -27,6 +27,7 @@ class Chunk(_Frozen):
     chunk_id: str
     doc_id: str
     source_type: str
+    title: str = ""
     text: str
     position: int = Field(ge=0)
     # Copied from the parent document so the filter runs inside retrieval.

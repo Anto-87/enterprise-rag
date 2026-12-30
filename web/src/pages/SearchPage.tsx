@@ -5,7 +5,7 @@ import {
   type DocumentDetail,
   type SearchResponse,
   type User,
-  usingMock,
+  mockSearch,
 } from "../api";
 import { sampleQuestions } from "../api/mock";
 import SourceBadge from "../components/SourceBadge";
@@ -62,11 +62,17 @@ export default function SearchPage({ user }: { user: User }) {
         </form>
 
         <p className="mt-2 text-sm text-zinc-500">
-          Results are limited to documents the {user.groups.join(", ")}{" "}
-          {user.groups.length === 1 ? "group" : "groups"} can read.
+          {mockSearch ? (
+            <>
+              Results are limited to documents the {user.groups.join(", ")}{" "}
+              {user.groups.length === 1 ? "group" : "groups"} can read.
+            </>
+          ) : (
+            "Access groups are not applied yet: every user sees the same results."
+          )}
         </p>
 
-        {!asked && usingMock && (
+        {!asked && mockSearch && (
           <div className="mt-8">
             <h2 className="text-sm font-medium text-zinc-600">Try a sample question</h2>
             <ul className="mt-2 space-y-2">

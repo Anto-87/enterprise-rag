@@ -245,9 +245,36 @@ func normalise(job *ai.IngestionJob) *ai.IngestionJob {
 	return job
 }
 
-func (s *Server) evalResults(w http.ResponseWriter, _ *http.Request) {
-	// No evaluation runs exist yet; the harness will write rows here.
-	writeJSON(w, http.StatusOK, []EvalRow{})
+// evalResults returns the rows the Python evaluation runner wrote, scored on
+// the held-out questions. The configuration was chosen on the other split, so
+// these numbers were not tuned on.
+func (s *Server) evalResults(w http.ResponseWriter, r *http.Request) {
+	raw, err := os.ReadFile(filepath.Join(s.cfg.DataDir, "eval", "results.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		writeJSON(w, http.StatusOK, []EvalRow{}) // no evaluation has run yet
+		return
+	}
+	var file struct {
+		Rows []struct {
+			EvalRow
+			Split string `json:"split"`
+		} `json:"rows"`
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &file)
+	}
+	if err != nil {
+		s.log.Error("read evaluation results", "request_id", reqid.From(r.Context()), "error", err)
+		writeError(w, http.StatusInternalServerError, "The evaluation results could not be read.")
+		return
+	}
+	rows := []EvalRow{}
+	for _, row := range file.Rows {
+		if row.Split == "heldout" {
+			rows = append(rows, row.EvalRow)
+		}
+	}
+	writeJSON(w, http.StatusOK, rows)
 }
 
 func (s *Server) requireUser(w http.ResponseWriter, r *http.Request) (User, bool) {

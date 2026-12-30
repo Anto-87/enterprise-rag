@@ -12,6 +12,12 @@
       "runtimeExecutable": "go",
       "runtimeArgs": ["-C", "api", "run", "./cmd/server"],
       "port": 8080
+    },
+    {
+      "name": "ai",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": ["run", "--no-sync", "--project", "ai", "serve"],
+      "port": 8000
     }
   ]
 }

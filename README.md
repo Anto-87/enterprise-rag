@@ -2,7 +2,7 @@
 
 Question answering over a company's internal knowledge (chat, email, tickets, wikis, code) with cited answers and document-level access control.
 
-> **Status: early development.** The data preparation, the UI and the Go API exist. Retrieval and generation are not built yet, so the UI still runs on sample data by default. Nothing here has been measured.
+> **Status: early development.** Ingestion and retrieval work end to end. A question typed in the UI returns the most relevant source passages, and retrieval configurations are scored on the dataset's questions. Answers are not generated yet, and access groups are not applied: every user sees the same results.
 
 ## Architecture
 
@@ -14,9 +14,9 @@ The target design. The dataset stands in for the live sources, and users and gro
 
 | Part | Technology | Folder | Status |
 |---|---|---|---|
-| UI | React, Vite, TypeScript, Tailwind CSS | `web/` | Search, ingestion and evaluation screens, on sample data |
-| Backend API | Go (standard library only) | `api/` | Endpoints, test users, rate limiting and request logging; search and ingestion forward to the AI service, which does not serve HTTP yet |
-| AI service | Python, uv | `ai/` | Dataset subset builder only |
+| UI | React, Vite, TypeScript, Tailwind CSS | `web/` | Search, ingestion and evaluation screens; ingestion can run against the real backend |
+| Backend API | Go (standard library only) | `api/` | Endpoints, test users, rate limiting and request logging; forwards search and ingestion to the AI service |
+| AI service | Python, FastAPI, fastembed, Qdrant | `ai/` | Subset builder, ingestion (chunking, rule-based PII redaction, local embeddings with a cache), keyword, semantic and hybrid retrieval with optional reranking, and the evaluation runner. No answer generation yet |
 
 The browser talks only to the Go API. The Python service is internal: it handles ingestion, retrieval, generation and evaluation, and accepts requests only from the Go API.
 
@@ -44,7 +44,13 @@ cd ai
 uv sync
 uv run build-subset
 uv run pytest
+uv run serve
+uv run evaluate
 ```
+
+`uv run serve` starts the internal service on `127.0.0.1:8000`. The first ingestion downloads the embedding model (`BAAI/bge-small-en-v1.5`, about 70 MB) into `data/models/`. Set the same `AI_SERVICE_TOKEN` for this service and the Go API so the service rejects other callers.
+
+Without a Qdrant server (`ES_QDRANT_URL`), the vector index runs in memory and is refilled at startup from `data/index/chunks/`, where chunks and vectors are saved per source.
 
 ### API
 
@@ -54,7 +60,7 @@ go test ./...
 go run ./cmd/server
 ```
 
-Listens on `127.0.0.1:8080`. Settings are environment variables: `API_ADDR`, `AI_SERVICE_URL`, `AI_SERVICE_TOKEN`, `DATA_DIR`, `SEARCH_PER_MINUTE`. Until the AI service runs, search and ingestion return 503; users, source counts and health work.
+Listens on `127.0.0.1:8080`. Settings are environment variables: `API_ADDR`, `AI_SERVICE_URL`, `AI_SERVICE_TOKEN`, `DATA_DIR`, `SEARCH_PER_MINUTE`. If the AI service is not running, search and ingestion return 503.
 
 ### UI
 
@@ -64,13 +70,26 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:5173. The UI uses built-in sample data until `VITE_USE_MOCK=false` is set (see `web/.env.example`).
+Open http://localhost:5173. `VITE_USE_MOCK` in `web/.env.local` chooses the data source: `true` (default) is all sample data, `search` makes ingestion real while search answers stay sample data, and `false` uses the backend for everything (see `web/.env.example`).
+
+## Results so far
+
+Retrieval on the 141 scored held-out questions, 4,999 documents:
+
+| Configuration | Recall@5 | MRR | P50 latency |
+|---|---|---|---|
+| Keyword (BM25), the baseline | 86.4% | 0.843 | 0.5 ms |
+| Semantic | 70.8% | 0.681 | 70 ms |
+| Hybrid, semantic weight 0.4 (chosen) | 86.5% | 0.859 | 70 ms |
+| Hybrid + reranker on the top 20 | 85.4% | 0.876 | 736 ms |
+
+The hybrid's lead over keyword search is inside the noise for this many questions. The full table, what each comparison showed and what has not been tested yet are in [docs/decisions.md](docs/decisions.md). `uv run evaluate` in `ai/` reproduces it.
 
 ## Roadmap
 
 1. ~~Go API with the endpoints defined in `web/src/api/types.ts`~~ (done; storage is in memory until Postgres is added)
-2. Ingestion (chunk, redact, embed, index), triggered from the UI
-3. Keyword, semantic and hybrid retrieval with reranking, scored on the question set
+2. ~~Ingestion (chunk, redact, embed, index), triggered from the UI~~ (done with one simple chunking strategy and rule-based redaction)
+3. ~~Keyword, semantic and hybrid retrieval with reranking, scored on the question set~~ (done; chunking, embedding model and harder distractors are still to be compared)
 4. Generation with citations
 5. Access groups and the access filter
 6. Guardrails and tracing

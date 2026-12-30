@@ -20,8 +20,8 @@ var testUsers = []User{
 	{ID: "u-admin", Name: "Admin (all groups)", Groups: []string{"engineering", "sales", "support"}},
 }
 
-// EvalRow is one scored configuration. Rows are written by the evaluation
-// harness; none exist until it runs.
+// EvalRow is one scored configuration. Rows are written by the Python
+// evaluation runner to data/eval/results.json; none exist until it runs.
 type EvalRow struct {
 	Config       string   `json:"config"`
 	RecallAt5    float64  `json:"recall_at_5"`

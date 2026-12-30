@@ -4,16 +4,24 @@ version = "0.1.0"
 description = "AI service for enterprise search: ingestion, retrieval, generation and evaluation."
 requires-python = ">=3.13"
 dependencies = [
+    "fastapi>=0.170.6",
+    "fastembed>=0.10.0",
     "pyarrow>=18",
     "pydantic>=2.9",
     "pydantic-settings>=2.6",
+    "qdrant-client>=1.21.0",
+    "truststore>=0.10.5",
+    "uvicorn>=0.30",
 ]
 
 [project.scripts]
 build-subset = "enterprise_rag.data.subset:main"
+serve = "enterprise_rag.server:main"
+evaluate = "enterprise_rag.evaluation.runner:main"
 
 [dependency-groups]
 dev = [
+    "httpx>=0.29.0",
     "pytest>=8.3",
     "ruff>=0.8",
 ]
