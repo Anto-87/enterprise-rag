@@ -43,6 +43,19 @@ class DatasetConnector:
             content=row["content"] or "",
         )
 
+    def catalogue(self) -> list[dict]:
+        """Every document's ID, source, title and length, without its content."""
+        table = pq.read_table(self._path, columns=["doc_id", "source_type", "title", "content"])
+        return [
+            {
+                "doc_id": row["doc_id"],
+                "source_type": row["source_type"],
+                "title": row["title"] or "",
+                "chars": len(row["content"] or ""),
+            }
+            for row in table.to_pylist()
+        ]
+
     def count(self, source_types: Sequence[str]) -> int:
         return self._read(source_types, ["doc_id"]).num_rows
 

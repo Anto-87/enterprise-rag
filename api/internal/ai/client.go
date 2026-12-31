@@ -6,6 +6,7 @@
 //	GET  /internal/health
 //	POST /internal/search              SearchRequest   -> SearchResponse
 //	POST /internal/documents/lookup    DocumentRequest -> DocumentDetail (404 if missing or not readable)
+//	POST /internal/documents/list      DocumentListRequest -> DocumentPage
 //	POST /internal/ingestion/jobs      IngestionRequest -> IngestionJob
 //	GET  /internal/ingestion/jobs/{id}                  -> IngestionJob
 package ai
@@ -70,6 +71,28 @@ type DocumentDetail struct {
 	Content    string `json:"content"`
 }
 
+// DocumentListRequest asks for one page of the indexed documents.
+type DocumentListRequest struct {
+	SourceType string   `json:"source_type"`
+	Query      string   `json:"query"`
+	Offset     int      `json:"offset"`
+	Limit      int      `json:"limit"`
+	UserID     string   `json:"user_id"`
+	Groups     []string `json:"groups"`
+}
+
+type DocumentSummary struct {
+	DocID      string `json:"doc_id"`
+	Title      string `json:"title"`
+	SourceType string `json:"source_type"`
+	Chars      int    `json:"chars"`
+}
+
+type DocumentPage struct {
+	Total     int               `json:"total"`
+	Documents []DocumentSummary `json:"documents"`
+}
+
 type IngestionRequest struct {
 	SourceTypes []string `json:"source_types"`
 }
@@ -88,6 +111,7 @@ type IngestionJob struct {
 type Client interface {
 	Search(ctx context.Context, req SearchRequest) (*SearchResponse, error)
 	Document(ctx context.Context, req DocumentRequest) (*DocumentDetail, error)
+	Documents(ctx context.Context, req DocumentListRequest) (*DocumentPage, error)
 	StartIngestion(ctx context.Context, sourceTypes []string) (*IngestionJob, error)
 	IngestionJob(ctx context.Context, id string) (*IngestionJob, error)
 	Healthy(ctx context.Context) bool
@@ -119,6 +143,14 @@ func (c *HTTPClient) Search(ctx context.Context, req SearchRequest) (*SearchResp
 func (c *HTTPClient) Document(ctx context.Context, req DocumentRequest) (*DocumentDetail, error) {
 	var out DocumentDetail
 	if err := c.do(ctx, http.MethodPost, "/internal/documents/lookup", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *HTTPClient) Documents(ctx context.Context, req DocumentListRequest) (*DocumentPage, error) {
+	var out DocumentPage
+	if err := c.do(ctx, http.MethodPost, "/internal/documents/list", req, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

@@ -118,6 +118,22 @@ export const mockApi: Api = {
     return { doc_id, title, source_type, content };
   },
 
+  async listDocuments(userId, { source, query, offset, limit }) {
+    await sleep(150);
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    const matches = docs
+      .filter((d) => groupsOf(userId).includes(d.group))
+      .filter((d) => !source || d.source_type === source)
+      .filter((d) => words.every((w) => d.title.toLowerCase().includes(w)))
+      .map(({ doc_id, title, source_type, content }) => ({
+        doc_id,
+        title,
+        source_type,
+        chars: content.length,
+      }));
+    return { total: matches.length, documents: matches.slice(offset, offset + limit) };
+  },
+
   async listSources() {
     await sleep(150);
     return sources;

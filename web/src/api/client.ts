@@ -22,6 +22,12 @@ export const httpApi: Api = {
     request("/search", { method: "POST", body: JSON.stringify({ question }) }, userId),
   getDocument: (userId, docId) =>
     request(`/documents/${encodeURIComponent(docId)}`, {}, userId),
+  listDocuments: (userId, { source, query, offset, limit }) => {
+    const params = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+    if (source) params.set("source", source);
+    if (query) params.set("q", query);
+    return request(`/documents?${params}`, {}, userId);
+  },
   listSources: () => request("/ingestion/sources"),
   startIngestion: (sourceTypes) =>
     request("/ingestion/jobs", {

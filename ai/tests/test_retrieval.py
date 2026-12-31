@@ -343,3 +343,32 @@ def test_search_and_lookup_endpoints(service):
         "general"
     )
     assert http.post("/internal/documents/lookup", json={"doc_id": "nope"}).status_code == 404
+
+
+def test_browse_lists_only_indexed_documents(service):
+    from fastapi.testclient import TestClient
+
+    from enterprise_rag.ingestion.jobs import JobManager
+    from enterprise_rag.server import create_app
+
+    made, parts, settings, ingest = service
+    assert made.list_documents("", "", 0, 50) == {"total": 0, "documents": []}
+
+    ingest(["jira"], **parts)  # Slack is not ingested, so d3 must not be listed
+    made.reload()
+    page = made.list_documents("", "", 0, 50)
+    assert [d["doc_id"] for d in page["documents"]] == ["d1", "d2"]  # sorted by title
+    assert page["documents"][1] == {
+        "doc_id": "d2", "source_type": "jira", "title": "Invoice approval", "chars": 38,
+    }  # fmt: skip
+
+    assert made.list_documents("", "APPROVAL invoice", 0, 50)["total"] == 1
+    assert made.list_documents("slack", "", 0, 50)["total"] == 0
+    paged = made.list_documents("jira", "", 1, 1)
+    assert paged["total"] == 2 and [d["doc_id"] for d in paged["documents"]] == ["d2"]
+
+    jobs = JobManager(lambda sources, on_progress: None)
+    http = TestClient(create_app(settings, jobs, parts["index"].count, made))
+    listed = http.post("/internal/documents/list", json={"query": "deploy"})
+    assert listed.status_code == 200 and listed.json()["documents"][0]["doc_id"] == "d1"
+    assert http.post("/internal/documents/list", json={"limit": 500}).status_code == 422

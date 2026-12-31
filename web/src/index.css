@@ -2,11 +2,52 @@
 @import "@fontsource-variable/inter";
 
 @theme {
+  /* One typeface everywhere: the "mono" family is Inter as well. */
   --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+
+  --shadow-card: 0 1px 2px rgb(24 24 27 / 0.05), 0 0 0 1px rgb(24 24 27 / 0.06);
+  --shadow-raised: 0 8px 24px -12px rgb(24 24 27 / 0.18), 0 0 0 1px rgb(24 24 27 / 0.07);
+}
+
+html {
+  font-family: var(--font-sans);
+  scrollbar-gutter: stable;
 }
 
 body {
   @apply bg-zinc-50 text-zinc-900 antialiased;
   font-feature-settings: "cv11", "ss01";
   letter-spacing: -0.011em;
+}
+
+/* Form controls and code do not inherit the page font by default. */
+button,
+input,
+select,
+option,
+optgroup,
+textarea,
+pre,
+code,
+kbd,
+samp {
+  font-family: inherit;
+  font-feature-settings: inherit;
+  letter-spacing: inherit;
+}
+
+::selection {
+  background: rgb(24 24 27 / 0.12);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-zinc-400);
+  outline-offset: 2px;
+}
+
+/* Quiet scrollbars for the panels that scroll on their own. */
+.scroll-quiet {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-zinc-300) transparent;
 }

@@ -43,11 +43,21 @@ class SearchService:
         self._redactor = redactor
         self._lock = threading.Lock()
         self._retriever: Retriever | None = None
+        self._catalogue: list[dict] = []
 
     def reload(self) -> int:
         """Rebuild the keyword index from the chunk store. Call after ingestion."""
+        chunks = self._store.load()
+        # Only documents that are indexed can be browsed, with redacted titles.
+        indexed = {c.doc_id for c in chunks}
+        catalogue = [
+            {**entry, "title": self._redactor.redact(entry["title"])[0]}
+            for entry in self._connector.catalogue()
+            if entry["doc_id"] in indexed
+        ]
+        catalogue.sort(key=lambda e: (e["source_type"], e["title"].lower(), e["doc_id"]))
         retriever = Retriever(
-            self._store.load(),
+            chunks,
             self._index,
             self._embedder,
             self._reranker,
@@ -55,7 +65,21 @@ class SearchService:
         )
         with self._lock:
             self._retriever = retriever
+            self._catalogue = catalogue
         return len(retriever)
+
+    def list_documents(self, source_type: str, query: str, offset: int, limit: int) -> dict:
+        """One page of the indexed documents, filtered by source and title words."""
+        with self._lock:
+            catalogue = self._catalogue
+        words = query.lower().split()
+        matches = [
+            entry
+            for entry in catalogue
+            if (not source_type or entry["source_type"] == source_type)
+            and all(word in entry["title"].lower() for word in words)
+        ]
+        return {"total": len(matches), "documents": matches[offset : offset + limit]}
 
     def search(self, question: str) -> dict:
         with self._lock:

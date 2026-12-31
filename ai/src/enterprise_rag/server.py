@@ -7,6 +7,7 @@ Endpoints (the contract is mirrored in api/internal/ai/client.go):
     GET  /internal/ingestion/jobs/{id}
     POST /internal/search              retrieved passages; no generated answer yet
     POST /internal/documents/lookup
+    POST /internal/documents/list      browse the indexed documents
 """
 
 import hmac
@@ -45,6 +46,15 @@ class SearchRequest(BaseModel):
 
 class DocumentRequest(BaseModel):
     doc_id: str = Field(min_length=1, max_length=200)
+    user_id: str = ""
+    groups: list[str] = []
+
+
+class DocumentListRequest(BaseModel):
+    source_type: str = Field(default="", max_length=50)
+    query: str = Field(default="", max_length=200)  # words that must be in the title
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1, le=100)
     user_id: str = ""
     groups: list[str] = []
 
@@ -105,6 +115,12 @@ def create_app(
         if document is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "document not found")
         return document
+
+    @app.post("/internal/documents/list")
+    def list_documents(body: DocumentListRequest) -> dict:
+        if search_service is None:
+            raise HTTPException(status.HTTP_501_NOT_IMPLEMENTED, "browsing is not available")
+        return search_service.list_documents(body.source_type, body.query, body.offset, body.limit)
 
     return app
 

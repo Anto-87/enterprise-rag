@@ -20,6 +20,7 @@ const testToken = "test-token"
 
 // fakeAI stands in for the Python service and records what it was sent.
 type fakeAI struct {
+	listed    ai.DocumentListRequest
 	search    ai.SearchRequest
 	requestID string
 	ingested  []string
@@ -47,6 +48,13 @@ func (f *fakeAI) handler(t *testing.T) http.Handler {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(ai.DocumentDetail{DocID: "d1", Title: "Uploads", Content: "body"})
+	})
+	mux.HandleFunc("POST /internal/documents/list", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&f.listed)
+		_ = json.NewEncoder(w).Encode(ai.DocumentPage{
+			Total:     120,
+			Documents: []ai.DocumentSummary{{DocID: "d1", Title: "Uploads", SourceType: "jira", Chars: 4}},
+		})
 	})
 	mux.HandleFunc("POST /internal/ingestion/jobs", func(w http.ResponseWriter, r *http.Request) {
 		var req ai.IngestionRequest
@@ -224,6 +232,31 @@ func TestDocumentUsesTheUsersGroups(t *testing.T) {
 	wantStatus(t, h.do("GET", "/api/documents/d1", "u-sales", ""), http.StatusNotFound)
 	wantStatus(t, h.do("GET", "/api/documents/missing", "u-eng", ""), http.StatusNotFound)
 	wantStatus(t, h.do("GET", "/api/documents/d1", "", ""), http.StatusUnauthorized)
+}
+
+func TestDocumentsListForwardsFiltersAndPaging(t *testing.T) {
+	h := newHarness(t, true, 30)
+	rec := h.do("GET", "/api/documents?source=jira&q=upload+limits&offset=50&limit=25", "u-eng", "")
+	wantStatus(t, rec, http.StatusOK)
+	var page ai.DocumentPage
+	_ = json.Unmarshal(rec.Body.Bytes(), &page)
+	if page.Total != 120 || len(page.Documents) != 1 || page.Documents[0].DocID != "d1" {
+		t.Errorf("page = %+v", page)
+	}
+	got := h.ai.listed
+	if got.SourceType != "jira" || got.Query != "upload limits" || got.Offset != 50 || got.Limit != 25 ||
+		got.UserID != "u-eng" || len(got.Groups) != 1 {
+		t.Errorf("forwarded = %+v", got)
+	}
+
+	wantStatus(t, h.do("GET", "/api/documents", "u-eng", ""), http.StatusOK)
+	if h.ai.listed.Limit != 50 || h.ai.listed.Offset != 0 {
+		t.Errorf("defaults = %+v", h.ai.listed)
+	}
+	wantStatus(t, h.do("GET", "/api/documents", "", ""), http.StatusUnauthorized)
+	for _, bad := range []string{"limit=0", "limit=101", "offset=-1", "limit=abc"} {
+		wantStatus(t, h.do("GET", "/api/documents?"+bad, "u-eng", ""), http.StatusBadRequest)
+	}
 }
 
 func TestSourcesComeFromTheManifestLargestFirst(t *testing.T) {

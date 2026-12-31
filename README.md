@@ -72,6 +72,10 @@ npm run dev
 
 Open http://localhost:5173. `VITE_USE_MOCK` in `web/.env.local` chooses the data source: `true` (default) is all sample data, `search` makes ingestion real while search answers stay sample data, and `false` uses the backend for everything (see `web/.env.example`).
 
+### All services at once (Windows)
+
+Once the steps above have each been done once, `start.bat` in the project folder starts the AI service, the API and the UI in three windows and opens the UI. A service that is already running is left as it is. Close a window to stop that service.
+
 ## Results so far
 
 Retrieval on the 141 scored held-out questions, 4,999 documents:

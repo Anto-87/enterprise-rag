@@ -15,7 +15,12 @@ export const mockAll = mockSearch && mode !== "search";
 export const api: Api = mockAll
   ? mockApi
   : mockSearch
-    ? { ...httpApi, search: mockApi.search, getDocument: mockApi.getDocument }
+    ? {
+      ...httpApi,
+      search: mockApi.search,
+      getDocument: mockApi.getDocument,
+      listDocuments: mockApi.listDocuments,
+    }
     : httpApi;
 
 export type * from "./types";

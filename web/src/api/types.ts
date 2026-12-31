@@ -30,6 +30,25 @@ export interface DocumentDetail {
   content: string;
 }
 
+export interface DocumentSummary {
+  doc_id: string;
+  title: string;
+  source_type: string;
+  chars: number; // length of the content
+}
+
+export interface DocumentPage {
+  total: number; // documents matching the filter, across all pages
+  documents: DocumentSummary[];
+}
+
+export interface DocumentFilter {
+  source: string; // "" for all sources
+  query: string; // words that must be in the title
+  offset: number;
+  limit: number;
+}
+
 export interface SourceCount {
   source_type: string;
   documents: number;
@@ -66,6 +85,8 @@ export interface Api {
   search(userId: string, question: string): Promise<SearchResponse>;
   /** GET /api/documents/{id} */
   getDocument(userId: string, docId: string): Promise<DocumentDetail>;
+  /** GET /api/documents?source=&q=&offset=&limit= */
+  listDocuments(userId: string, filter: DocumentFilter): Promise<DocumentPage>;
   /** GET /api/ingestion/sources */
   listSources(): Promise<SourceCount[]>;
   /** POST /api/ingestion/jobs */

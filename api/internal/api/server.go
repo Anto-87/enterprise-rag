@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -57,6 +58,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/health", s.health)
 	mux.HandleFunc("GET /api/users", s.listUsers)
 	mux.HandleFunc("POST /api/search", s.search)
+	mux.HandleFunc("GET /api/documents", s.documents)
 	mux.HandleFunc("GET /api/documents/{id}", s.document)
 	mux.HandleFunc("GET /api/ingestion/sources", s.sources)
 	mux.HandleFunc("POST /api/ingestion/jobs", s.startIngestion)
@@ -154,6 +156,46 @@ func (s *Server) document(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, doc)
+}
+
+// documents lists the indexed documents, one page at a time:
+// GET /api/documents?source=jira&q=title+words&offset=0&limit=50
+func (s *Server) documents(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.requireUser(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	offset, errOffset := intParam(q.Get("offset"), 0)
+	limit, errLimit := intParam(q.Get("limit"), 50)
+	if errOffset != nil || errLimit != nil || offset < 0 || limit < 1 || limit > 100 ||
+		utf8.RuneCountInString(q.Get("q")) > 200 || len(q.Get("source")) > 50 {
+		writeError(w, http.StatusBadRequest, "The paging or filter values are not valid.")
+		return
+	}
+	page, err := s.ai.Documents(r.Context(), ai.DocumentListRequest{
+		SourceType: q.Get("source"),
+		Query:      q.Get("q"),
+		Offset:     offset,
+		Limit:      limit,
+		UserID:     user.ID,
+		Groups:     user.Groups,
+	})
+	if err != nil {
+		s.aiError(w, r, err)
+		return
+	}
+	if page.Documents == nil {
+		page.Documents = []ai.DocumentSummary{}
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+func intParam(value string, fallback int) (int, error) {
+	if value == "" {
+		return fallback, nil
+	}
+	return strconv.Atoi(value)
 }
 
 type sourceCount struct {
