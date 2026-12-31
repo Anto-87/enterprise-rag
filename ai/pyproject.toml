@@ -4,8 +4,10 @@ version = "0.1.0"
 description = "AI service for enterprise search: ingestion, retrieval, generation and evaluation."
 requires-python = ">=3.13"
 dependencies = [
+    "anthropic>=2.25.0",
     "fastapi>=0.170.6",
     "fastembed>=0.10.0",
+    "openai>=3.77.0",
     "pyarrow>=18",
     "pydantic>=2.9",
     "pydantic-settings>=2.6",

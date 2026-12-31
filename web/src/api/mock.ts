@@ -2,7 +2,15 @@
 // Answers here are canned, not produced by search. The app shows a banner
 // whenever this is in use.
 
-import type { Api, Citation, DocumentDetail, IngestionJob, SourceCount, User } from "./types";
+import type {
+  Api,
+  Citation,
+  DocumentDetail,
+  IngestionJob,
+  LlmSettings,
+  SourceCount,
+  User,
+} from "./types";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -80,6 +88,24 @@ const DOCS_PER_SECOND = 450;
 
 const groupsOf = (userId: string) => users.find((u) => u.id === userId)?.groups ?? [];
 
+const noKey = { key_set: false, key_source: "", key_hint: "" } as const;
+const llm: LlmSettings = {
+  provider: "",
+  model: "",
+  ready: false,
+  providers: [
+    {
+      id: "claude",
+      label: "Claude",
+      key_env: "ANTHROPIC_API_KEY",
+      suggested_models: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"],
+      ...noKey,
+    },
+    { id: "openai", label: "OpenAI", key_env: "OPENAI_API_KEY", suggested_models: [], ...noKey },
+    { id: "groq", label: "Groq", key_env: "GROQ_API_KEY", suggested_models: [], ...noKey },
+  ],
+};
+
 export const mockApi: Api = {
   async listUsers() {
     await sleep(150);
@@ -107,7 +133,13 @@ export const mockApi: Api = {
       source_type: hit.source_type,
       snippet: hit.snippet,
     };
-    return { answer: hit.answer, refused: false, citations: [citation], timings_ms };
+    return {
+      answer: hit.answer,
+      refused: false,
+      citations: [citation],
+      timings_ms,
+      model: "Sample answer",
+    };
   },
 
   async getDocument(userId, docId) {
@@ -173,6 +205,29 @@ export const mockApi: Api = {
   },
 
   // No invented metrics: the table stays empty until real evaluation runs exist.
+  // In demo mode nothing is sent anywhere: the key is only counted, then dropped.
+  async getLlm() {
+    return structuredClone(llm);
+  },
+  async setLlm(_userId, { provider, model, apiKey }) {
+    const chosen = llm.providers.find((p) => p.id === provider);
+    if (!chosen) throw new Error("Unknown provider.");
+    if (apiKey) Object.assign(chosen, { key_set: true, key_source: "entered", key_hint: "demo" });
+    if (!chosen.key_set) throw new Error("Enter an API key for this provider.");
+    Object.assign(llm, { provider, model, ready: true });
+    return structuredClone(llm);
+  },
+  async listLlmModels(_userId, provider) {
+    await sleep(300);
+    return llm.providers.find((p) => p.id === provider)?.suggested_models ?? [];
+  },
+  async forgetLlmKey(_userId, provider) {
+    const chosen = llm.providers.find((p) => p.id === provider);
+    if (chosen) Object.assign(chosen, { key_set: false, key_source: "", key_hint: "" });
+    llm.ready = llm.ready && llm.provider !== provider;
+    return structuredClone(llm);
+  },
+
   async listEvalResults() {
     await sleep(150);
     return [];

@@ -73,6 +73,22 @@ Reproduce with `uv run evaluate` in `ai/`. Results are written to `data/eval/res
 
 **Chosen:** the inverted index. The dependency was removed.
 
+## 6. Answer generation
+
+No measurements yet: these are design choices, to be tested once the factuality judge exists.
+
+**One interface, three providers.** Claude, OpenAI and Groq sit behind the same two methods (write an answer, list models). Claude uses the Anthropic SDK; OpenAI and Groq share the OpenAI SDK, because Groq serves the same API at a different address. The rest of the service does not know which one is in use.
+
+**The model and key are chosen in the UI.** The key is held in the AI service's memory and is never written to disk, logged or returned. The alternative, a key in `.env`, still works and is used when no key was entered. The list of models is asked from the provider with the user's key, so it is never out of date and doubles as a check that the key works.
+
+**Citations are checked, not trusted.** The model is asked to cite every claim as `[n]`. The reply is then validated against the passages that were actually sent: a marker for a source that was not retrieved is removed, only cited sources are listed, and an answer left with no valid citation is shown with a warning.
+
+**Refusal is explicit.** When the passages do not hold the answer the model must reply with a fixed token, which the service turns into a refusal. This is easier to detect reliably than a free-text apology. The closest passages are still listed so the refusal can be checked.
+
+**The model reads redacted text.** It receives the indexed passages, where personal data has already been replaced, so nothing the index does not hold is sent to a provider.
+
+**Only widely accepted request settings are sent.** The model is picked at run time, and newer models reject settings such as temperature that older ones accept, so the request carries only the model, the prompts and a length limit.
+
 ## What these results do not show
 
 - **Chunking and the embedding model were not varied.** Each needs every chunk re-embedded, about 40 minutes a run on this machine. All rows use one chunking and one model.

@@ -9,6 +9,10 @@
 //	POST /internal/documents/list      DocumentListRequest -> DocumentPage
 //	POST /internal/ingestion/jobs      IngestionRequest -> IngestionJob
 //	GET  /internal/ingestion/jobs/{id}                  -> IngestionJob
+//	GET  /internal/llm                                  -> LLMSettings (never a key)
+//	PUT  /internal/llm                 LLMUpdate        -> LLMSettings
+//	POST /internal/llm/models          LLMModelsRequest -> LLMModels
+//	POST /internal/llm/forget-key      {provider}       -> LLMSettings
 package ai
 
 import (
@@ -33,6 +37,12 @@ var (
 	ErrNotFound = errors.New("not found")
 )
 
+// RejectedError is a request the service refused with a message written for
+// the user, such as "Groq rejected the API key."
+type RejectedError struct{ Message string }
+
+func (e *RejectedError) Error() string { return "ai service rejected the request: " + e.Message }
+
 type Citation struct {
 	Marker     int    `json:"marker"`
 	ChunkID    string `json:"chunk_id"`
@@ -56,6 +66,8 @@ type SearchResponse struct {
 	Refused   bool               `json:"refused"`
 	Citations []Citation         `json:"citations"`
 	TimingsMS map[string]float64 `json:"timings_ms"`
+	// Model names what wrote the answer; empty when no model is set up.
+	Model string `json:"model"`
 }
 
 type DocumentRequest struct {
@@ -108,7 +120,47 @@ type IngestionJob struct {
 	Error       string   `json:"error,omitempty"`
 }
 
+// LLMProvider describes one provider and whether a key is held for it. The key
+// itself never leaves the Python service.
+type LLMProvider struct {
+	ID              string   `json:"id"`
+	Label           string   `json:"label"`
+	KeyEnv          string   `json:"key_env"`
+	SuggestedModels []string `json:"suggested_models"`
+	KeySet          bool     `json:"key_set"`
+	KeySource       string   `json:"key_source"`
+	KeyHint         string   `json:"key_hint"`
+}
+
+type LLMSettings struct {
+	Provider  string        `json:"provider"`
+	Model     string        `json:"model"`
+	Ready     bool          `json:"ready"`
+	Providers []LLMProvider `json:"providers"`
+}
+
+// LLMUpdate carries an API key in transit only. Do not log it.
+type LLMUpdate struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	APIKey   string `json:"api_key"`
+}
+
+// LLMModelsRequest carries an API key in transit only. Do not log it.
+type LLMModelsRequest struct {
+	Provider string `json:"provider"`
+	APIKey   string `json:"api_key"`
+}
+
+type LLMModels struct {
+	Models []string `json:"models"`
+}
+
 type Client interface {
+	LLM(ctx context.Context) (*LLMSettings, error)
+	SetLLM(ctx context.Context, req LLMUpdate) (*LLMSettings, error)
+	LLMModels(ctx context.Context, req LLMModelsRequest) (*LLMModels, error)
+	ForgetLLMKey(ctx context.Context, provider string) (*LLMSettings, error)
 	Search(ctx context.Context, req SearchRequest) (*SearchResponse, error)
 	Document(ctx context.Context, req DocumentRequest) (*DocumentDetail, error)
 	Documents(ctx context.Context, req DocumentListRequest) (*DocumentPage, error)
@@ -174,6 +226,39 @@ func (c *HTTPClient) IngestionJob(ctx context.Context, id string) (*IngestionJob
 	return &out, nil
 }
 
+func (c *HTTPClient) LLM(ctx context.Context) (*LLMSettings, error) {
+	var out LLMSettings
+	if err := c.do(ctx, http.MethodGet, "/internal/llm", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *HTTPClient) SetLLM(ctx context.Context, req LLMUpdate) (*LLMSettings, error) {
+	var out LLMSettings
+	if err := c.do(ctx, http.MethodPut, "/internal/llm", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *HTTPClient) LLMModels(ctx context.Context, req LLMModelsRequest) (*LLMModels, error) {
+	var out LLMModels
+	if err := c.do(ctx, http.MethodPost, "/internal/llm/models", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *HTTPClient) ForgetLLMKey(ctx context.Context, provider string) (*LLMSettings, error) {
+	var out LLMSettings
+	req := map[string]string{"provider": provider}
+	if err := c.do(ctx, http.MethodPost, "/internal/llm/forget-key", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *HTTPClient) Healthy(ctx context.Context) bool {
 	return c.do(ctx, http.MethodGet, "/internal/health", nil, nil) == nil
 }
@@ -212,6 +297,16 @@ func (c *HTTPClient) do(ctx context.Context, method, path string, in, out any) e
 		return ErrNotFound
 	case resp.StatusCode >= 500:
 		return fmt.Errorf("%w: status %d", ErrUnavailable, resp.StatusCode)
+	case resp.StatusCode == http.StatusBadRequest:
+		// The service explains a refusal in "detail", in words meant for the user.
+		var refusal struct {
+			Detail string `json:"detail"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&refusal)
+		if refusal.Detail != "" {
+			return &RejectedError{Message: refusal.Detail}
+		}
+		return fmt.Errorf("ai service rejected the request: status %d", resp.StatusCode)
 	case resp.StatusCode >= 400:
 		return fmt.Errorf("ai service rejected the request: status %d", resp.StatusCode)
 	}

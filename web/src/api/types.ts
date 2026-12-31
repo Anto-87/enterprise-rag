@@ -21,6 +21,8 @@ export interface SearchResponse {
   refused: boolean;
   citations: Citation[];
   timings_ms: Record<string, number>;
+  /** What wrote the answer, for example "Groq · llama-3.3". Empty when no model is set up. */
+  model?: string;
 }
 
 export interface DocumentDetail {
@@ -78,7 +80,39 @@ export interface EvalRow {
   chosen: boolean;
 }
 
+export interface LlmProvider {
+  id: string; // "claude" | "openai" | "groq"
+  label: string;
+  key_env: string; // the environment variable that can hold the key
+  suggested_models: string[];
+  key_set: boolean;
+  key_source: "" | "entered" | "environment";
+  key_hint: string; // the last four characters, to recognise the key by
+}
+
+/** The API key is write-only: it can be sent, but is never returned. */
+export interface LlmSettings {
+  provider: string; // "" until one is chosen
+  model: string;
+  ready: boolean; // a provider, a model and a key are all set
+  providers: LlmProvider[];
+}
+
+export interface LlmUpdate {
+  provider: string;
+  model: string;
+  apiKey: string; // "" keeps the key already held
+}
+
 export interface Api {
+  /** GET /api/llm */
+  getLlm(userId: string): Promise<LlmSettings>;
+  /** PUT /api/llm */
+  setLlm(userId: string, update: LlmUpdate): Promise<LlmSettings>;
+  /** POST /api/llm/models */
+  listLlmModels(userId: string, provider: string, apiKey: string): Promise<string[]>;
+  /** DELETE /api/llm/keys/{provider} */
+  forgetLlmKey(userId: string, provider: string): Promise<LlmSettings>;
   /** GET /api/users */
   listUsers(): Promise<User[]>;
   /** POST /api/search */

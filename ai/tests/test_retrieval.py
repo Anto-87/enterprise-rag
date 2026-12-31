@@ -306,7 +306,7 @@ def test_search_before_and_after_ingestion(service):
     assert [c["marker"] for c in found["citations"]] == [1, 2]  # top_k
     assert found["citations"][0]["doc_id"] == "d1"
     assert len({c["doc_id"] for c in found["citations"]}) == 2  # one source per document
-    assert "[1] [2]" in found["answer"]
+    assert "[1] [2]" in found["answer"] and found["model"] == ""
     assert "example.com" not in json.dumps(found)
     assert {"keyword", "embed", "semantic", "total"} <= set(found["timings_ms"])
 

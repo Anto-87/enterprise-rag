@@ -24,6 +24,9 @@ type fakeAI struct {
 	search    ai.SearchRequest
 	requestID string
 	ingested  []string
+	llmUpdate ai.LLMUpdate
+	llmModels ai.LLMModelsRequest
+	forgotten string
 }
 
 func (f *fakeAI) handler(t *testing.T) http.Handler {
@@ -55,6 +58,34 @@ func (f *fakeAI) handler(t *testing.T) http.Handler {
 			Total:     120,
 			Documents: []ai.DocumentSummary{{DocID: "d1", Title: "Uploads", SourceType: "jira", Chars: 4}},
 		})
+	})
+	llmState := func(ready bool) ai.LLMSettings {
+		return ai.LLMSettings{Provider: "groq", Model: "model-a", Ready: ready,
+			Providers: []ai.LLMProvider{{ID: "groq", Label: "Groq", KeySet: ready, KeyHint: "9f3c"}}}
+	}
+	mux.HandleFunc("GET /internal/llm", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(llmState(false))
+	})
+	mux.HandleFunc("PUT /internal/llm", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&f.llmUpdate)
+		if f.llmUpdate.APIKey == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"detail":"Enter an API key for this provider."}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(llmState(true))
+	})
+	mux.HandleFunc("POST /internal/llm/models", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&f.llmModels)
+		_ = json.NewEncoder(w).Encode(ai.LLMModels{Models: []string{"model-a", "model-b"}})
+	})
+	mux.HandleFunc("POST /internal/llm/forget-key", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Provider string `json:"provider"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		f.forgotten = req.Provider
+		_ = json.NewEncoder(w).Encode(llmState(false))
 	})
 	mux.HandleFunc("POST /internal/ingestion/jobs", func(w http.ResponseWriter, r *http.Request) {
 		var req ai.IngestionRequest
@@ -386,4 +417,48 @@ func TestQueryLogKeepsOnlyTheMostRecent(t *testing.T) {
 	if len(got) != 2 || got[0].RequestID != "b" || got[1].RequestID != "c" {
 		t.Errorf("entries = %+v", got)
 	}
+}
+
+func TestLLMSettingsPassThroughWithoutLeakingTheKey(t *testing.T) {
+	const key = "sk-test-not-a-real-key-9f3c"
+	h := newHarness(t, true, 60)
+
+	wantStatus(t, h.do("GET", "/api/llm", "", ""), http.StatusUnauthorized)
+	rec := h.do("GET", "/api/llm", "u-eng", "")
+	wantStatus(t, rec, http.StatusOK)
+	if !strings.Contains(rec.Body.String(), `"suggested_models":[]`) {
+		t.Errorf("missing lists should be empty arrays, got %s", rec.Body)
+	}
+
+	rec = h.do("POST", "/api/llm/models", "u-eng", `{"provider":"groq","api_key":"`+key+`"}`)
+	wantStatus(t, rec, http.StatusOK)
+	if h.ai.llmModels.APIKey != key || !strings.Contains(rec.Body.String(), "model-b") {
+		t.Errorf("models request not forwarded: %+v, %s", h.ai.llmModels.Provider, rec.Body)
+	}
+
+	rec = h.do("PUT", "/api/llm", "u-eng", `{"provider":"groq","model":" model-a ","api_key":"`+key+`"}`)
+	wantStatus(t, rec, http.StatusOK)
+	if h.ai.llmUpdate.APIKey != key || h.ai.llmUpdate.Model != "model-a" {
+		t.Errorf("update not forwarded as sent: provider %q model %q", h.ai.llmUpdate.Provider, h.ai.llmUpdate.Model)
+	}
+	if strings.Contains(rec.Body.String(), key) {
+		t.Error("the response must never contain the API key")
+	}
+
+	// The service's own explanation reaches the user.
+	rec = h.do("PUT", "/api/llm", "u-eng", `{"provider":"groq","model":"model-a"}`)
+	wantStatus(t, rec, http.StatusBadRequest)
+	if !strings.Contains(rec.Body.String(), "Enter an API key for this provider.") {
+		t.Errorf("want the service message, got %s", rec.Body)
+	}
+
+	wantStatus(t, h.do("PUT", "/api/llm", "u-eng", `{"provider":"other","model":"m"}`), http.StatusBadRequest)
+	wantStatus(t, h.do("PUT", "/api/llm", "u-eng", `{"provider":"groq","model":" "}`), http.StatusBadRequest)
+	wantStatus(t, h.do("PUT", "/api/llm", "u-eng", `{"provider":"groq","model":"m","api_key":"two words"}`), http.StatusBadRequest)
+
+	wantStatus(t, h.do("DELETE", "/api/llm/keys/groq", "u-eng", ""), http.StatusOK)
+	if h.ai.forgotten != "groq" {
+		t.Errorf("forget not forwarded, got %q", h.ai.forgotten)
+	}
+	wantStatus(t, h.do("DELETE", "/api/llm/keys/other", "u-eng", ""), http.StatusBadRequest)
 }

@@ -27,6 +27,8 @@ const (
 	// sign-in exists, and must not be trusted in a real deployment.
 	userHeader       = "X-User-Id"
 	maxQuestionRunes = 2000
+	maxModelRunes    = 200
+	maxAPIKeyBytes   = 500
 )
 
 type Server struct {
@@ -64,6 +66,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/ingestion/jobs", s.startIngestion)
 	mux.HandleFunc("GET /api/ingestion/jobs/{id}", s.ingestionJob)
 	mux.HandleFunc("GET /api/eval/results", s.evalResults)
+	mux.HandleFunc("GET /api/llm", s.llm)
+	mux.HandleFunc("PUT /api/llm", s.setLLM)
+	mux.HandleFunc("POST /api/llm/models", s.llmModels)
+	mux.HandleFunc("DELETE /api/llm/keys/{provider}", s.forgetLLMKey)
 	return s.requestID(s.logging(s.recoverer(mux)))
 }
 
@@ -319,6 +325,112 @@ func (s *Server) evalResults(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, rows)
 }
 
+// The language model that writes answers. The API key passes through to the
+// Python service, which holds it in memory; it is never logged, stored or
+// returned by this API.
+
+var llmProviders = []string{"claude", "openai", "groq"}
+
+func (s *Server) llm(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireUser(w, r); !ok {
+		return
+	}
+	settings, err := s.ai.LLM(r.Context())
+	if err != nil {
+		s.aiError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, normaliseLLM(settings))
+}
+
+func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireUser(w, r); !ok {
+		return
+	}
+	var body ai.LLMUpdate
+	if !decode(w, r, &body) {
+		return
+	}
+	body.Model = strings.TrimSpace(body.Model)
+	body.APIKey = strings.TrimSpace(body.APIKey)
+	if !validLLMInput(w, body.Provider, body.APIKey) {
+		return
+	}
+	if body.Model == "" || utf8.RuneCountInString(body.Model) > maxModelRunes {
+		writeError(w, http.StatusBadRequest, "Choose a model.")
+		return
+	}
+	settings, err := s.ai.SetLLM(r.Context(), body)
+	if err != nil {
+		s.aiError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, normaliseLLM(settings))
+}
+
+func (s *Server) llmModels(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireUser(w, r); !ok {
+		return
+	}
+	var body ai.LLMModelsRequest
+	if !decode(w, r, &body) {
+		return
+	}
+	body.APIKey = strings.TrimSpace(body.APIKey)
+	if !validLLMInput(w, body.Provider, body.APIKey) {
+		return
+	}
+	models, err := s.ai.LLMModels(r.Context(), body)
+	if err != nil {
+		s.aiError(w, r, err)
+		return
+	}
+	if models.Models == nil {
+		models.Models = []string{}
+	}
+	writeJSON(w, http.StatusOK, models)
+}
+
+func (s *Server) forgetLLMKey(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireUser(w, r); !ok {
+		return
+	}
+	provider := r.PathValue("provider")
+	if !validLLMInput(w, provider, "") {
+		return
+	}
+	settings, err := s.ai.ForgetLLMKey(r.Context(), provider)
+	if err != nil {
+		s.aiError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, normaliseLLM(settings))
+}
+
+func validLLMInput(w http.ResponseWriter, provider, apiKey string) bool {
+	if !slices.Contains(llmProviders, provider) {
+		writeError(w, http.StatusBadRequest, "Unknown provider.")
+		return false
+	}
+	if len(apiKey) > maxAPIKeyBytes || strings.ContainsAny(apiKey, " \t\r\n") {
+		writeError(w, http.StatusBadRequest, "That does not look like an API key.")
+		return false
+	}
+	return true
+}
+
+func normaliseLLM(settings *ai.LLMSettings) *ai.LLMSettings {
+	if settings.Providers == nil {
+		settings.Providers = []ai.LLMProvider{}
+	}
+	for i := range settings.Providers {
+		if settings.Providers[i].SuggestedModels == nil {
+			settings.Providers[i].SuggestedModels = []string{}
+		}
+	}
+	return settings
+}
+
 func (s *Server) requireUser(w http.ResponseWriter, r *http.Request) (User, bool) {
 	user, ok := s.users[r.Header.Get(userHeader)]
 	if !ok {
@@ -330,7 +442,10 @@ func (s *Server) requireUser(w http.ResponseWriter, r *http.Request) (User, bool
 // aiError maps a Python-service failure to a response, without passing its
 // internals to the browser.
 func (s *Server) aiError(w http.ResponseWriter, r *http.Request, err error) {
+	var rejected *ai.RejectedError
 	switch {
+	case errors.As(err, &rejected):
+		writeError(w, http.StatusBadRequest, rejected.Message)
 	case errors.Is(err, ai.ErrNotFound):
 		writeError(w, http.StatusNotFound, "Not found.")
 	case errors.Is(err, ai.ErrUnavailable):

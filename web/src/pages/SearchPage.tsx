@@ -95,8 +95,8 @@ export default function SearchPage({ user }: { user: User }) {
           Search company knowledge
         </h1>
         <p className="mx-auto mt-3 max-w-lg text-[15px] leading-relaxed text-zinc-500">
-          Ask in plain language. Answers come from Slack, Gmail, Jira, Confluence and five other
-          sources, each with a link back to the original document.
+          Ask in plain language. Answers are written from Slack, Gmail, Jira, Confluence and five
+          other sources, and every claim links back to the document it came from.
         </p>
         <div className="mt-8 text-left">{searchBox}</div>
         {accessNote}
@@ -149,25 +149,14 @@ export default function SearchPage({ user }: { user: User }) {
               {asked}
             </h2>
 
-            <Card className={`mt-4 p-5 ${result.refused ? "bg-zinc-100" : ""}`}>
-              <div className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
-                Answer
-              </div>
-              <div className="mt-2 text-[15px] leading-7 text-zinc-800">
-                <AnswerText
-                  text={result.answer}
-                  citations={result.citations}
-                  onOpen={setOpenDoc}
-                />
-              </div>
-            </Card>
+            <AnswerPane result={result} onOpen={setOpenDoc} />
 
             {result.citations.length > 0 && (
               <>
                 <h3 className="mt-8 flex items-baseline gap-2 text-xs font-semibold uppercase tracking-wider text-zinc-500">
                   Sources
                   <span className="font-medium normal-case tracking-normal text-zinc-400">
-                    {result.citations.length} documents
+                    Select one to read the full document
                   </span>
                 </h3>
                 <ul className="mt-3 space-y-2.5">
@@ -178,26 +167,54 @@ export default function SearchPage({ user }: { user: User }) {
                         <button
                           onClick={() => setOpenDoc(c)}
                           aria-pressed={open}
-                          className={`flex w-full gap-3.5 rounded-xl bg-white px-4 py-3.5 text-left transition ${
+                          className={`group relative flex w-full items-start gap-3.5 overflow-hidden rounded-xl px-4 py-3.5 text-left transition ${
                             open
-                              ? "shadow-raised ring-1 ring-zinc-900"
-                              : "shadow-card hover:shadow-raised"
+                              ? "bg-zinc-900 shadow-raised"
+                              : "bg-white shadow-card hover:-translate-y-px hover:shadow-raised"
                           }`}
                         >
-                          <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-zinc-900 text-xs font-semibold tabular-nums text-white">
+                          <span
+                            className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-xs font-semibold tabular-nums ${
+                              open ? "bg-white text-zinc-900" : "bg-zinc-900 text-white"
+                            }`}
+                          >
                             {c.marker}
                           </span>
                           <span className="min-w-0 flex-1">
                             <span className="flex items-center gap-2.5">
-                              <span className="truncate text-sm font-semibold text-zinc-900">
+                              <span
+                                className={`truncate text-sm font-semibold ${
+                                  open ? "text-white" : "text-zinc-900"
+                                }`}
+                              >
                                 {prettyTitle(c.title, c.source_type)}
                               </span>
                               <SourceBadge source={c.source_type} />
                             </span>
-                            <span className="mt-1 line-clamp-2 text-sm leading-relaxed text-zinc-500">
+                            <span
+                              className={`mt-1 line-clamp-2 text-sm leading-relaxed ${
+                                open ? "text-zinc-300" : "text-zinc-500"
+                              }`}
+                            >
                               {tidySnippet(c.snippet)}
                             </span>
                           </span>
+                          <svg
+                            viewBox="0 0 16 16"
+                            aria-hidden="true"
+                            className={`mt-1 h-4 w-4 shrink-0 transition ${
+                              open
+                                ? "translate-x-0.5 text-white"
+                                : "text-zinc-300 group-hover:translate-x-0.5 group-hover:text-zinc-600"
+                            }`}
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.75"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          >
+                            <path d="M6 3.5 10.5 8 6 12.5" />
+                          </svg>
                         </button>
                       </li>
                     );
@@ -205,8 +222,6 @@ export default function SearchPage({ user }: { user: User }) {
                 </ul>
               </>
             )}
-
-            <Timings timings={result.timings_ms} />
           </article>
         )}
       </section>
@@ -220,8 +235,16 @@ export default function SearchPage({ user }: { user: User }) {
             onClose={() => setOpenDoc(null)}
           />
         ) : (
-          <div className="rounded-xl border border-dashed border-zinc-300 px-6 py-12 text-center text-sm text-zinc-500">
-            Select a source to read the original document here.
+          <div className="rounded-xl border border-dashed border-zinc-300 px-6 py-14 text-center">
+            <span className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-zinc-100 text-zinc-400">
+              <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M4 2h5.5L12 4.5V14H4V2ZM9.5 2v2.5H12M6 8h4M6 10.5h4" />
+              </svg>
+            </span>
+            <p className="mt-3 text-sm font-medium text-zinc-700">No document open</p>
+            <p className="mt-1 text-sm text-zinc-500">
+              Select a source, or a number in the answer, to read the original here.
+            </p>
           </div>
         )}
       </aside>
@@ -237,6 +260,66 @@ const tidySnippet = (snippet: string) =>
     .replace(/[`*#>]+/g, "")
     .replace(/\s+/g, " ")
     .trim();
+
+/** The written answer: who wrote it, the text, and how long each step took. */
+function AnswerPane({
+  result,
+  onOpen,
+}: {
+  result: SearchResponse;
+  onOpen: (c: Citation) => void;
+}) {
+  const written = Boolean(result.model) && !result.refused;
+  const title = result.refused ? "No answer found" : written ? "Answer" : "Sources only";
+  return (
+    <Card className="mt-4 overflow-hidden">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-zinc-100 bg-gradient-to-b from-zinc-50 to-white px-5 py-3">
+        <span
+          className={`flex h-7 w-7 items-center justify-center rounded-lg ${
+            written ? "bg-zinc-900 text-white" : "bg-zinc-200 text-zinc-600"
+          }`}
+        >
+          <svg viewBox="0 0 16 16" aria-hidden="true" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            {written ? (
+              <path d="M8 2l1.4 3.6L13 7l-3.6 1.4L8 12 6.6 8.4 3 7l3.6-1.4L8 2ZM12.5 11v3M11 12.5h3" />
+            ) : (
+              <path d="M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12ZM8 7.5V11M8 5.25v.01" />
+            )}
+          </svg>
+        </span>
+        <span className="text-sm font-semibold text-zinc-900">{title}</span>
+        {result.model && (
+          <span className="ml-auto rounded-full border border-zinc-200 bg-white px-2.5 py-0.5 text-xs font-medium text-zinc-600">
+            {result.model}
+          </span>
+        )}
+      </div>
+
+      <div
+        className={`whitespace-pre-line px-5 py-4 text-[15px] leading-7 ${
+          written ? "text-zinc-800" : "text-zinc-600"
+        }`}
+      >
+        <AnswerText text={result.answer} citations={result.citations} onOpen={onOpen} />
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-zinc-100 bg-zinc-50/60 px-5 py-2.5">
+        <span className="text-xs text-zinc-500">
+          {written
+            ? `Written from ${result.citations.length} cited ${
+                result.citations.length === 1 ? "source" : "sources"
+              }. Read the sources before relying on it.`
+            : result.citations.length === 0
+              ? "No matching sources."
+              : `${result.citations.length} closest ${
+                  result.citations.length === 1 ? "source" : "sources"
+                } listed below.`}
+        </span>
+        <Timings timings={result.timings_ms} />
+      </div>
+    </Card>
+  );
+}
 
 function AnswerText({
   text,
@@ -274,15 +357,15 @@ function AnswerText({
 function Timings({ timings }: { timings: Record<string, number> }) {
   const { total, ...stages } = timings;
   return (
-    <dl className="mt-6 flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+    <dl className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-500">
       {total !== undefined && (
-        <div className="flex gap-1.5 rounded-full bg-zinc-900 px-2.5 py-1 text-white">
+        <div className="flex gap-1.5 rounded-full bg-zinc-900 px-2 py-0.5 text-white">
           <dt>Total</dt>
           <dd className="font-semibold tabular-nums">{formatMs(total)}</dd>
         </div>
       )}
       {Object.entries(stages).map(([stage, ms]) => (
-        <div key={stage} className="flex gap-1.5 rounded-full bg-zinc-100 px-2.5 py-1">
+        <div key={stage} className="flex gap-1.5 rounded-full bg-zinc-200/70 px-2 py-0.5">
           <dt className="capitalize">{stage.replace(/_/g, " ")}</dt>
           <dd className="font-medium tabular-nums text-zinc-700">{formatMs(ms)}</dd>
         </div>

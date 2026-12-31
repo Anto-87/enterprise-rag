@@ -2,7 +2,7 @@
 
 Question answering over a company's internal knowledge (chat, email, tickets, wikis, code) with cited answers and document-level access control.
 
-> **Status: early development.** Ingestion and retrieval work end to end. A question typed in the UI returns the most relevant source passages, and retrieval configurations are scored on the dataset's questions. Answers are not generated yet, and access groups are not applied: every user sees the same results.
+> **Status: early development.** Ingestion, retrieval and answer generation work end to end. A question typed in the UI returns an answer written by the language model you choose (Claude, OpenAI or Groq), with each claim cited to a source passage. Retrieval configurations are scored on the dataset's questions; answer quality is not measured yet. Access groups are not applied: every user sees the same results.
 
 ## Architecture
 
@@ -14,9 +14,9 @@ The target design. The dataset stands in for the live sources, and users and gro
 
 | Part | Technology | Folder | Status |
 |---|---|---|---|
-| UI | React, Vite, TypeScript, Tailwind CSS | `web/` | Search, ingestion and evaluation screens; ingestion can run against the real backend |
+| UI | React, Vite, TypeScript, Tailwind CSS | `web/` | Search, browse, ingestion, evaluation and model screens, all able to run against the real backend |
 | Backend API | Go (standard library only) | `api/` | Endpoints, test users, rate limiting and request logging; forwards search and ingestion to the AI service |
-| AI service | Python, FastAPI, fastembed, Qdrant | `ai/` | Subset builder, ingestion (chunking, rule-based PII redaction, local embeddings with a cache), keyword, semantic and hybrid retrieval with optional reranking, and the evaluation runner. No answer generation yet |
+| AI service | Python, FastAPI, fastembed, Qdrant | `ai/` | Subset builder, ingestion (chunking, rule-based PII redaction, local embeddings with a cache), keyword, semantic and hybrid retrieval with optional reranking, the evaluation runner, and cited answers from Claude, OpenAI or Groq behind one interface |
 
 The browser talks only to the Go API. The Python service is internal: it handles ingestion, retrieval, generation and evaluation, and accepts requests only from the Go API.
 
@@ -72,6 +72,16 @@ npm run dev
 
 Open http://localhost:5173. `VITE_USE_MOCK` in `web/.env.local` chooses the data source: `true` (default) is all sample data, `search` makes ingestion real while search answers stay sample data, and `false` uses the backend for everything (see `web/.env.example`).
 
+### Answers
+
+Open the **Model** screen, pick a provider (Claude, OpenAI or Groq), paste your API key, load the models the key can use and save. Searches then return a written answer with citations.
+
+- The key goes from the browser to the Go API to the AI service, all on your machine, and is held in memory only. It is never written to disk, logged or returned, and is gone when the AI service restarts.
+- To keep a key across restarts, put it in `ai/.env` instead (see `ai/.env.example`). `.env` files are ignored by Git.
+- With no model set up, search still works and returns the sources alone.
+
+The model is told to use only the retrieved passages, to cite each claim as `[n]`, and to say so when the passages do not contain the answer. Its reply is then checked: a citation to a source that was not retrieved is removed, and an answer with no valid citation is shown with a warning.
+
 ### All services at once (Windows)
 
 Once the steps above have each been done once, `start.bat` in the project folder starts the AI service, the API and the UI in three windows and opens the UI. A service that is already running is left as it is. Close a window to stop that service.
@@ -94,7 +104,7 @@ The hybrid's lead over keyword search is inside the noise for this many question
 1. ~~Go API with the endpoints defined in `web/src/api/types.ts`~~ (done; storage is in memory until Postgres is added)
 2. ~~Ingestion (chunk, redact, embed, index), triggered from the UI~~ (done with one simple chunking strategy and rule-based redaction)
 3. ~~Keyword, semantic and hybrid retrieval with reranking, scored on the question set~~ (done; chunking, embedding model and harder distractors are still to be compared)
-4. Generation with citations
+4. ~~Generation with citations~~ (done for Claude, OpenAI and Groq, chosen in the UI; the factuality judge, its calibration and a model comparison are still to do)
 5. Access groups and the access filter
 6. Guardrails and tracing
 7. Live SQL over operational databases through a query router

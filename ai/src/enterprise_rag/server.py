@@ -5,9 +5,13 @@ Endpoints (the contract is mirrored in api/internal/ai/client.go):
     GET  /internal/health
     POST /internal/ingestion/jobs
     GET  /internal/ingestion/jobs/{id}
-    POST /internal/search              retrieved passages; no generated answer yet
+    POST /internal/search              a cited answer, or the passages alone with no model
     POST /internal/documents/lookup
     POST /internal/documents/list      browse the indexed documents
+    GET  /internal/llm                 which model answers; never returns a key
+    PUT  /internal/llm                 choose the provider and model, optionally with a key
+    POST /internal/llm/models          the models a key can use
+    POST /internal/llm/forget-key      drop a key entered in the UI
 """
 
 import hmac
@@ -16,10 +20,12 @@ from collections.abc import Callable
 
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 from qdrant_client import QdrantClient
 
 from enterprise_rag.config import Settings, get_settings
+from enterprise_rag.generation.llm import LLMError
+from enterprise_rag.generation.settings import LLMSettings
 from enterprise_rag.ingestion.connector import DatasetConnector
 from enterprise_rag.ingestion.embed import CachedEmbedder, FastEmbedEmbedder
 from enterprise_rag.ingestion.index import ChunkStore, VectorIndex
@@ -59,6 +65,22 @@ class DocumentListRequest(BaseModel):
     groups: list[str] = []
 
 
+class LLMUpdateRequest(BaseModel):
+    provider: str = Field(min_length=1, max_length=20)
+    model: str = Field(min_length=1, max_length=200)
+    # Empty keeps the key already held for this provider.
+    api_key: SecretStr = SecretStr("")
+
+
+class LLMModelsRequest(BaseModel):
+    provider: str = Field(min_length=1, max_length=20)
+    api_key: SecretStr = SecretStr("")
+
+
+class LLMForgetRequest(BaseModel):
+    provider: str = Field(min_length=1, max_length=20)
+
+
 def require_service_token(settings: Settings) -> Callable[..., None]:
     """Reject callers that do not present the token shared with the Go API."""
 
@@ -77,6 +99,7 @@ def create_app(
     jobs: JobManager,
     indexed_chunks: Callable[[], int],
     search_service: SearchService | None = None,
+    llm: LLMSettings | None = None,
 ) -> FastAPI:
     app = FastAPI(
         title="Enterprise RAG AI service",
@@ -122,6 +145,38 @@ def create_app(
             raise HTTPException(status.HTTP_501_NOT_IMPLEMENTED, "browsing is not available")
         return search_service.list_documents(body.source_type, body.query, body.offset, body.limit)
 
+    def llm_settings() -> LLMSettings:
+        if llm is None:
+            raise HTTPException(status.HTTP_501_NOT_IMPLEMENTED, "generation is not available")
+        return llm
+
+    def rejected(error: LLMError) -> HTTPException:
+        # The message is written for the user and holds no key or provider output.
+        return HTTPException(status.HTTP_400_BAD_REQUEST, str(error))
+
+    @app.get("/internal/llm")
+    def get_llm() -> dict:
+        return llm_settings().public()
+
+    @app.put("/internal/llm")
+    def put_llm(body: LLMUpdateRequest) -> dict:
+        try:
+            return llm_settings().update(body.provider, body.model, body.api_key.get_secret_value())
+        except LLMError as error:
+            raise rejected(error) from None
+
+    @app.post("/internal/llm/models")
+    def llm_models(body: LLMModelsRequest) -> dict:
+        try:
+            models = llm_settings().models(body.provider, body.api_key.get_secret_value())
+        except LLMError as error:
+            raise rejected(error) from None
+        return {"models": models}
+
+    @app.post("/internal/llm/forget-key")
+    def llm_forget(body: LLMForgetRequest) -> dict:
+        return llm_settings().forget_key(body.provider)
+
     return app
 
 
@@ -141,6 +196,15 @@ def build(settings: Settings) -> FastAPI:
     connector = DatasetConnector(settings.subset_dir / "documents.parquet")
     redactor = RegexRedactor() if settings.redact_pii else NoRedactor()
 
+    llm = LLMSettings(
+        env_keys={
+            "claude": settings.anthropic_api_key.get_secret_value(),
+            "openai": settings.openai_api_key.get_secret_value(),
+            "groq": settings.groq_api_key.get_secret_value(),
+        },
+        provider=settings.llm_provider,
+        model=settings.llm_model,
+    )
     search_service = SearchService(
         settings,
         store,
@@ -149,6 +213,7 @@ def build(settings: Settings) -> FastAPI:
         FastEmbedReranker(settings.rerank_model, settings.models_dir),
         connector,
         redactor,
+        llm,
     )
     log.info("search ready over %d chunks (%s)", search_service.reload(), settings.retrieval)
 
@@ -171,7 +236,7 @@ def build(settings: Settings) -> FastAPI:
             on_progress=on_progress,
         )
 
-    return create_app(settings, JobManager(run), index.count, search_service)
+    return create_app(settings, JobManager(run), index.count, search_service, llm)
 
 
 def main() -> None:

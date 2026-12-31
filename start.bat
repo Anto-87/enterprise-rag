@@ -20,6 +20,7 @@ if not exist "data\subset\documents.parquet" (
     exit /b 1
 )
 
+set started=0
 call :launch 8000 "AI service (Python)" "uv run --project ai serve"
 call :launch 8080 "API (Go)" "go -C api run ./cmd/server"
 call :launch 5173 "UI (React)" "npm --prefix web run dev"
@@ -30,20 +31,28 @@ set tries=0
 :wait
 set /a tries+=1
 curl -s -o nul -m 2 http://localhost:5173 && goto ready
-if %tries% geq 30 goto slow
-timeout /t 1 /nobreak >nul
+if %tries% geq 60 goto slow
+"%SystemRoot%\System32\timeout.exe" /t 1 /nobreak >nul
 goto wait
 
 :slow
-echo The UI has not answered yet. Check its window for errors.
+echo The UI has not answered after 60 seconds. Check the "UI (React)" window for errors.
 pause
 exit /b 1
 
 :ready
 start "" http://localhost:5173
 echo.
-echo The services are running. The AI service needs a few more seconds
-echo to load the index before search works.
+if %started%==0 (
+    echo Nothing new was started: all three services were already running.
+    echo To restart one, close its window first, then run this file again.
+) else (
+    echo The services are running, each in its own window. Close a window to stop it.
+    echo The AI service needs a few more seconds to load the index before search works.
+)
+echo The UI is open at http://localhost:5173
+echo.
+pause
 endlocal
 exit /b 0
 
@@ -55,5 +64,6 @@ echo %~2 is already running on port %1; left as it is.
 exit /b 0
 :launch_start
 echo Starting %~2 on port %1
+set /a started+=1
 start "Enterprise RAG - %~2" cmd /k "%~3"
 exit /b 0

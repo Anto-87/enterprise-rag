@@ -1,13 +1,13 @@
 """All settings in one place.
 
 Values come from, in order: arguments, environment variables prefixed ``ES_``,
-the ``.env`` file, then the defaults below.
+``ai/.env``, then the defaults below.
 """
 
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # ai/src/enterprise_rag/config.py -> repository root
@@ -16,7 +16,12 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_prefix="ES_", env_file=".env", extra="ignore", populate_by_name=True
+        # ai/.env is found wherever the service is started from; a .env in the
+        # current folder is read after it and wins.
+        env_prefix="ES_",
+        env_file=(REPO_ROOT / "ai" / ".env", ".env"),
+        extra="ignore",
+        populate_by_name=True,
     )
 
     # Holds the downloaded dataset, the subset, models and indexes.
@@ -52,6 +57,18 @@ class Settings(BaseSettings):
     query_instruction: str = "Represent this sentence for searching relevant passages: "
     # Passages returned for a question.
     top_k: int = Field(default=5, gt=0)
+
+    # --- Generation. The provider, model and key are normally chosen in the UI and
+    # kept in memory. These are optional starting values, read from `.env`.
+    llm_provider: str = ""  # claude | openai | groq
+    llm_model: str = ""
+    anthropic_api_key: SecretStr = Field(
+        default=SecretStr(""), validation_alias="ANTHROPIC_API_KEY"
+    )
+    openai_api_key: SecretStr = Field(default=SecretStr(""), validation_alias="OPENAI_API_KEY")
+    groq_api_key: SecretStr = Field(default=SecretStr(""), validation_alias="GROQ_API_KEY")
+    # Upper limit on the length of a written answer, in tokens.
+    answer_max_tokens: int = Field(default=4096, gt=0)
 
     # --- Server. Loopback only: the Go API is the only caller.
     host: str = "127.0.0.1"

@@ -36,4 +36,21 @@ export const httpApi: Api = {
     }),
   getIngestionJob: (id) => request(`/ingestion/jobs/${encodeURIComponent(id)}`),
   listEvalResults: () => request("/eval/results"),
+  getLlm: (userId) => request("/llm", {}, userId),
+  setLlm: (userId, { provider, model, apiKey }) =>
+    request(
+      "/llm",
+      { method: "PUT", body: JSON.stringify({ provider, model, api_key: apiKey }) },
+      userId,
+    ),
+  listLlmModels: async (userId, provider, apiKey) =>
+    (
+      await request<{ models: string[] }>(
+        "/llm/models",
+        { method: "POST", body: JSON.stringify({ provider, api_key: apiKey }) },
+        userId,
+      )
+    ).models,
+  forgetLlmKey: (userId, provider) =>
+    request(`/llm/keys/${encodeURIComponent(provider)}`, { method: "DELETE" }, userId),
 };
